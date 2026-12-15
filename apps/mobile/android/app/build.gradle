@@ -157,7 +157,18 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            signingConfig project.hasProperty("xpReleaseStoreFile") ? signingConfigs.release : signingConfigs.debug
+        // fail-fast：没有 release 密钥就直接失败，绝不静默回退 debug 签名——
+        // 2026-11-16 本地 debug 签名包与正式版互相覆盖安装被拒，卸载重装还会清登录态。
+        // 想出 debug 签名的开发包请显式传 -PxpAllowDebugSigned=true。
+        if (project.hasProperty("xpReleaseStoreFile")) {
+            signingConfig signingConfigs.release
+        } else if (project.hasProperty("xpAllowDebugSigned")) {
+            signingConfig signingConfigs.debug
+        } else {
+            throw new GradleException(
+                "release 构建缺少签名配置：请提供 keystore/signing.properties（xpReleaseStoreFile 等四项）" +
+                "或经 -P 传入 CI 同款参数；确要出 debug 签名包请加 -PxpAllowDebugSigned=true。")
+        }
             minifyEnabled enableProguardInReleaseBuilds
             shrinkResources enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"

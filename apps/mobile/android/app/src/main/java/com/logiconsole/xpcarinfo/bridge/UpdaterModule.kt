@@ -17,6 +17,7 @@ import com.facebook.react.bridge.ReactMethod
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /**
@@ -125,6 +126,33 @@ class UpdaterModule(private val ctx: ReactApplicationContext) : ReactContextBase
                 promise.resolve(out)
             } catch (e: Throwable) {
                 promise.reject("E_UPDATE_DOWNLOAD", e.message ?: e.javaClass.simpleName, e)
+            }
+        }
+    }
+
+    /**
+     * 计算文件 SHA-256（十六进制小写）。更新链路用它校验下载包与 GitHub release
+     * asset 的 `digest` 字段一致后再交给安装器，防下载损坏或替换。
+     */
+    @ReactMethod
+    fun sha256(filePath: String, promise: Promise) {
+        io.execute {
+            try {
+                val file = File(filePath)
+                if (!file.exists()) throw IllegalStateException("文件不存在: $filePath")
+                val md = MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        md.update(buf, 0, n)
+                    }
+                }
+                val hex = md.digest().joinToString("") { "%02x".format(it) }
+                promise.resolve(hex)
+            } catch (e: Throwable) {
+                promise.reject("E_UPDATE_HASH", e.message ?: e.javaClass.simpleName, e)
             }
         }
     }

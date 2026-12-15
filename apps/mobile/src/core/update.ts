@@ -1,15 +1,16 @@
 /**
- * 应用内更新：查 GitHub Releases 最新版 → 比版本 → 应用内下载 → 交给系统安装器。
+ * 应用内更新：查 GitHub Releases 最新版 → 比版本 → 应用内下载 → SHA-256 校验 → 交给系统安装器。
  *
- * 下载源固定是本仓库的 releases，不接受任何外部输入的地址：更新包一旦被换成别人
- * 签名的 APK，安装器会因签名不符直接拒绝，所以这里不做额外校验，也不引入镜像配置。
- *
+ * 下载源固定是本仓库的 releases，不接受任何外部输入的地址。更新包经 GitHub API
+ * asset 的 `digest` 字段校验完整性（verifyDownloaded），签名一致性由系统安装器兜底。
  * 分架构包的命名由 `.github/workflows/release.yml` 决定，两边必须一起改。
+ *
+ * fork 维护：REPO 指向自己的 fork；从上游同步后若上游改了发布仓库，这里要跟着改。
  */
 import { NativeEventEmitter, NativeModules } from 'react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const REPO = 'dale0525/XPeng';
+const REPO = 'qinxianyuzou/XPeng';
 const API_LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
 
 const Updater = NativeModules.XpengUpdater as {
@@ -19,6 +20,7 @@ const Updater = NativeModules.XpengUpdater as {
     url: string,
     fileName: string,
   ): Promise<{ path: string; bytes: number }>;
+  sha256(filePath: string): Promise<string>;
   install(filePath: string): Promise<void>;
 };
 
@@ -35,6 +37,8 @@ export interface VersionInfo {
 export interface ReleaseAsset {
   name: string;
   url: string;
+  /** GitHub API 返回的 `sha256:<hex>` 摘要；下载后据此校验完整性。 */
+  digest?: string;
 }
 
 export interface ReleaseInfo {
@@ -63,7 +67,7 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo> {
   const json = JSON.parse(raw) as {
     tag_name?: string;
     body?: string;
-    assets?: Array<{ name?: string; browser_download_url?: string }>;
+    assets?: Array<{ name?: string; browser_download_url?: string; digest?: string }>;
   };
   const tag = json.tag_name;
   if (!tag) throw new Error('release 缺少 tag_name');
@@ -73,7 +77,11 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo> {
     notes: (json.body ?? '').trim(),
     assets: (json.assets ?? [])
       .filter((a) => a.name && a.browser_download_url)
-      .map((a) => ({ name: a.name as string, url: a.browser_download_url as string })),
+      .map((a) => ({
+        name: a.name as string,
+        url: a.browser_download_url as string,
+        digest: a.digest,
+      })),
   };
 }
 
@@ -118,6 +126,21 @@ export function onProgress(cb: (done: number, total: number) => void): () => voi
 
 export function downloadAsset(asset: ReleaseAsset): Promise<string> {
   return Updater.download(asset.url, asset.name).then((r) => r.path);
+}
+
+/**
+ * 下载包完整性校验：GitHub release asset 自带 `sha256:<hex>` digest（CI 产物元数据），
+ * 下载后重算比对。不一致说明下载损坏或被替换，直接拒绝进安装器。release 元数据缺
+ * digest 时（旧版 workflow 产物）跳过校验，维持原有行为。
+ */
+export async function verifyDownloaded(path: string, asset: ReleaseAsset): Promise<void> {
+  if (!asset.digest) return;
+  const expected = asset.digest.replace(/^sha256:/i, '').toLowerCase();
+  if (expected.length !== 64) return;
+  const actual = await Updater.sha256(path);
+  if (actual !== expected) {
+    throw new Error(`安装包校验失败（SHA-256 不符），已取消安装：可能下载损坏或被篡改`);
+  }
 }
 
 export function installApk(path: string): Promise<void> {
@@ -180,6 +203,7 @@ export function useUpdater() {
     });
     try {
       const path = await downloadAsset(asset);
+      await verifyDownloaded(path, asset);
       unsubRef.current?.();
       unsubRef.current = null;
       setState({ kind: 'installing', release });
